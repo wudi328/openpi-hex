@@ -1,0 +1,105 @@
+# HEX π0.5 开环评估
+
+先用 `smoke_test` 检查推理链路，再用 `eval_checkpoints` 正式评估。两者都直接加载 checkpoint，不启动服务。以下命令在同一 Bash 终端运行。
+
+## 1. AutoDL 环境
+
+复用原训练环境时，确保实际导入的是新仓库源码。使用 `--eval-root` 时直接读取指定的本地测试集，无需改训练配置或移动数据。
+
+```bash
+cd /root/autodl-tmp/openpi-hex
+export PYTHONPATH="$PWD/src:$PWD/packages/openpi-client/src${PYTHONPATH:+:$PYTHONPATH}"
+PY=/root/autodl-tmp/openpi/.venv/bin/python
+"$PY" -c 'import openpi; print(openpi.__file__)'
+"$PY" -m scripts.open_loop.smoke_test --help
+"$PY" -m scripts.open_loop.eval_checkpoints --help
+ls /root/autodl-tmp/openpi/checkpoints/pi05_hex_fold_towel/
+```
+
+应导入 `/root/autodl-tmp/openpi-hex/src/openpi/__init__.py`。将以下示例中的 run、step、数据集、episode 编号改为实际值。`CKPT` 指向含 `params/` 或 `model.safetensors` 以及 `assets/` 的目录，不是 `params/` 本身。
+
+```bash
+RUN=/root/autodl-tmp/openpi/checkpoints/pi05_hex_fold_towel/exp01
+CKPT="$RUN/10000"
+EVAL_ROOT=/root/autodl-tmp/datasets/fold_towel_test
+EP=0
+EPS=0,1,2
+COMMON=(--config-name pi05_hex_fold_towel --eval-root "$EVAL_ROOT" --num-steps 10 --seed 42)
+ls "$RUN"
+```
+
+`EVAL_ROOT` 指向直接包含 `meta/info.json` 和 `data/` 的 LeRobot 数据集根目录，不是 `data/` 本身。更换路径后重新执行 `COMMON=(...)`。冒烟测试和正式评估共用该路径，归一化统计仍来自训练 checkpoint。
+
+- 指定 `--eval-root` 时，默认以目录名作为 repo ID，也可同时传 `--eval-repo-id` 指定 ID。路径缺少上述文件或目录时直接报错。
+- 不传 `--eval-root` 时，可用 `--eval-repo-id fold_towel_test` 按 LeRobot 默认位置加载。两者都不传则读取训练配置的数据集；选模建议使用未参与训练的轨迹。
+- 本地路径会解析为绝对路径，写入 `smoke_report.json` 和 `eval_config.json`，并参与正式结果目录的哈希计算。不同路径不会共用续评缓存。
+
+## 2. 冒烟测试
+
+```bash
+# 默认首帧、中间帧、最后一个完整窗口；首帧额外重复推理一次
+"$PY" -m scripts.open_loop.smoke_test "${COMMON[@]}" --checkpoint-dir "$CKPT" --episode-id "$EP"
+
+# 可选：指定起始帧，必须在 0..L-H 范围内
+"$PY" -m scripts.open_loop.smoke_test "${COMMON[@]}" --checkpoint-dir "$CKPT" --episode-id "$EP" --frames 0,10,20
+```
+
+确认 `SMOKE TEST PASSED` 后再跑全量。报告和预测保存在 `$RUN/eval_checkpoints/smoke_test/step_<step>/<时间戳>/` 下的 `smoke_report.json`、`smoke_predictions.npz`。仅检查链路，不代表任务成功率。
+
+## 3. 正式评估
+
+按需选择一条命令。`--checkpoint-dir` 和 `--run-dir` 二选一，`--steps` 只搭配后者。`--eval-episode-ids` 必填，逗号分隔，不加空格。
+
+```bash
+# 单 checkpoint，单轨迹，所有完整窗口
+"$PY" -m scripts.open_loop.eval_checkpoints "${COMMON[@]}" \
+    --checkpoint-dir "$CKPT" --eval-episode-ids "$EP" --stride 1
+
+# 单 checkpoint，多轨迹
+"$PY" -m scripts.open_loop.eval_checkpoints "${COMMON[@]}" \
+    --checkpoint-dir "$CKPT" --eval-episode-ids "$EPS" --stride 1 --resume
+
+# 小规模集成验证：指定两个实际存在的 step，每隔 8 帧推理
+"$PY" -m scripts.open_loop.eval_checkpoints "${COMMON[@]}" \
+    --run-dir "$RUN" --steps 5000,10000 --eval-episode-ids 0,1 --stride 8 --resume
+
+# 整个 run 按数字 step 顺序评估，固定同一组轨迹
+"$PY" -m scripts.open_loop.eval_checkpoints "${COMMON[@]}" \
+    --run-dir "$RUN" --eval-episode-ids "$EPS" --stride 1 --resume
+```
+
+- `--num-steps 10` 是采样迭代次数；预测长度 H 从模型配置读取，当前为 16。`--stride` 是相邻观测起始帧的间隔。逐帧读取图像，不缓存整条视频。只比较 `action[t:t+H]` 完整窗口，L=300、H=16、stride=1 时共 285 个。
+- 正式评估每完成一条轨迹就写入 NPZ。中断后原命令加 `--resume` 重跑，复用通过形状与可读性检查的完整轨迹，未完成的轨迹从头算。不加 `--resume` 会重算并覆盖该配置结果。
+- 终端 `Evaluation output:` 给出结果目录。配置、Git commit、设备或所选 checkpoint 列表变化会产生不同目录。没有对模型权重、数据集内容或未提交源码做哈希；原地替换这些内容后不要用 `--resume`。不要并行运行完全相同的配置。
+
+## 4. 正式结果
+
+目录：`$RUN/eval_checkpoints/<配置摘要>/`。
+
+| 文件 | 内容 |
+|---|---|
+| `eval_config.json` | 配置、步数、数据集、固定轨迹和有效帧号 |
+| `eval_checkpoints.csv` | 每个 step 一行，按动作组列出 mean、peak、peak_max、前 K 步 MSE |
+| `eval_checkpoints.json` | 按 step 保存汇总，包括各 horizon 和逐关节误差 |
+| `step_<step>/metrics.json` | 各轨迹指标及等权汇总 |
+| `step_<step>/episode_<id>.npz` | `frame_indices`、`state`、`pred_actions`、`gt_actions`；动作形状 `(N,H,14)` |
+
+动作顺序为 `[左臂6, 左爪, 右臂6, 右爪]`，比较绝对关节动作与夹爪 trigger。优先分开看 `arm` 和 `gripper`。每条轨迹先对每窗口的 H 步及组内维度取平方误差均值，再取窗口均值、峰值。跨轨迹等权平均得到 `mean`、`peak`；各轨迹峰值的最大值为 `peak_max`。`horizon_mse[9]` 是第 10 个动作的误差，`prefix_mse['10']` 是前 10 个动作的平均误差。
+
+```bash
+OUT=/替换为终端打印的评估目录
+"$PY" - "$OUT" <<'PY'
+import json, sys
+from pathlib import Path
+for step, metrics in json.loads((Path(sys.argv[1]) / 'eval_checkpoints.json').read_text()).items():
+    print(step, 'arm:', metrics['arm']['mean'], 'gripper:', metrics['gripper']['mean'])
+PY
+```
+
+## 5. 本地 CPU 测试
+
+```bash
+python3 -m pytest -q scripts/open_loop
+```
+
+包含模拟策略批量评估和续评测试，不能代替真实 GPU 冒烟测试。
