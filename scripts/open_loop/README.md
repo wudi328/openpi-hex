@@ -1,6 +1,6 @@
 # HEX π0.5 开环评估
 
-先用 `smoke_test` 检查推理链路，再用 `eval_checkpoints` 正式评估。两者都直接加载 checkpoint，不启动服务。以下命令在同一 Bash 终端运行。
+正式评估逻辑集中在 `eval_checkpoints.py`，不依赖测试文件。建议先用 `smoke_test` 检查推理链路，再用 `eval_checkpoints` 正式评估。两者都直接加载 checkpoint，不启动服务。以下命令在同一 Bash 终端运行。
 
 ## 1. AutoDL 环境
 
@@ -99,7 +99,20 @@ PY
 ## 5. 本地 CPU 测试
 
 ```bash
-python3 -m pytest -q scripts/open_loop
+python3 -m pytest -q scripts/open_loop/test_cpu.py
 ```
 
-包含模拟策略批量评估和续评测试，不能代替真实 GPU 冒烟测试。
+所有 CPU 测试集中在 `test_cpu.py`，删除该文件不影响正式评估或 GPU 冒烟测试。默认用 NumPy 和 pytest 验证模拟推理、结果文件和断点续评。模拟评估覆盖 4 个 checkpoint、3 条轨迹，每个 checkpoint 555 个窗口。查看理论和实测 MSE：
+
+```bash
+python3 -m pytest -q -s scripts/open_loop/test_cpu.py -k full_mock_evaluation
+```
+
+可选：在已安装 OpenPI、LeRobot 和视频解码依赖的环境中，指定本地 HEX 数据集。默认使用第 0 条轨迹，所选轨迹至少需要 H+1 帧。未设置 `OPEN_LOOP_EVAL_ROOT` 时跳过该测试。
+
+```bash
+OPEN_LOOP_EVAL_ROOT=/实际数据集路径 OPEN_LOOP_EPISODE=0 \
+    python3 -m pytest -q -rs scripts/open_loop/test_cpu.py -k real_dataset
+```
+
+真实数据测试使用 `pi05_hex_fold_towel` 配置，抽查前两个、中间和最后一个完整窗口，用原始逐帧记录核对动作和状态，再用全零策略验证误差。它不加载模型权重，不能代替 GPU 冒烟测试。
