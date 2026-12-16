@@ -7,7 +7,7 @@ simulation only. --hold on the server accepts external observations instead of
 checking synthetic fixtures. No controller or physical hardware should subscribe.
 """
 
-# Shared deployment modules are optional and resolved after parsing --config.
+# Load the deployment dependencies only when running the standalone check.
 # ruff: noqa: PLC0415
 import argparse
 import multiprocessing as mp
@@ -31,11 +31,9 @@ def require(condition, message):
 
 def setup(args, *, server):
     sys.path[:0] = [str(HERE), str(HERE.parents[1] / "src")]
-    from run_pi05 import add_deployment_paths
     from run_pi05 import network_config
 
     cfg = yaml.safe_load(args.config.read_text(encoding="utf-8"))
-    add_deployment_paths(cfg["baselines"])
     cfg["zenoh"]["key_prefix"] = args.prefix
     cfg["policy"]["steps"] = args.steps
     endpoint = f"tcp/{args.host}:{args.port}"
@@ -80,8 +78,7 @@ class MockPolicy:
 
 def run_server(args, stop=None, ready=None):
     cfg, network = setup(args, server=True)
-    from simulation_proto.transport.zenoh_node import PolicyNode
-
+    from openpi.serving.hex.zenoh_node import PolicyNode
     from openpi.serving.zenoh_policy_server import HexPolicy
     from openpi.serving.zenoh_policy_server import ZenohPolicyServer
 
@@ -89,7 +86,7 @@ def run_server(args, stop=None, ready=None):
     node.start()
     try:
         # Reuse the production node's session for the test-only synchronization signal.
-        marker = node._node.session.declare_publisher(f"{args.prefix}/test/started")  # noqa: SLF001
+        marker = node.session.declare_publisher(f"{args.prefix}/test/started")
         model = MockPolicy(args, marker)
         if not args.hold:
             cfg["policy"]["gripper"]["mode"] = "independent"
@@ -106,9 +103,9 @@ def run_server(args, stop=None, ready=None):
 
 class MockSimulator:
     def __init__(self, args, session, topics):
-        from hex_util_zenoh.proto_util import unpack
-        from simulation.shared.action_contract import RobotContract
-        from simulation_proto.benchmark import sample
+        from openpi.serving.hex.protocol import RobotContract
+        from openpi.serving.hex.protocol import sample
+        from openpi.serving.hex.protocol import unpack
 
         self.args = args
         self.timeout = 5 + args.delay_ms / 1000
@@ -131,13 +128,13 @@ class MockSimulator:
             time.sleep(0.02)
 
     def enable(self, *, value):
-        from hex_util_zenoh.proto_util import pack
+        from openpi.serving.hex.protocol import pack
 
         self.switch.put(pack({"inference_enabled": value}))
         time.sleep(0.05)
 
     def send(self, *, slow=False):
-        from hex_util_zenoh.proto_util import pack
+        from openpi.serving.hex.protocol import pack
 
         stamp = time.time_ns()
         secs, nsecs = divmod(stamp, 10**9)
@@ -150,7 +147,7 @@ class MockSimulator:
         return stamp
 
     def receive(self, timeout):
-        from hex_util_zenoh.proto_util import unpack
+        from openpi.serving.hex.protocol import unpack
 
         try:
             end, payload = self.actions.get(timeout=timeout)

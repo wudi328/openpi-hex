@@ -1,26 +1,23 @@
 """Offline contract check with the real native codec, no checkpoint or Zenoh session."""
 
-# Native codec imports require the configured ACT/DP paths below.
-# ruff: noqa: E402
+# ruff: noqa: PLC0415
 from pathlib import Path
+import sys
 from unittest.mock import Mock
 
 import numpy as np
-from run_pi05 import add_deployment_paths
 import yaml
-
-cfg = yaml.safe_load(Path(__file__).with_name("pi05_joint.yaml").read_text(encoding="utf-8"))
-add_deployment_paths(cfg["baselines"])
-
-from hex_util_zenoh.proto_util import pack
-from hex_util_zenoh.proto_util import unpack
-from simulation_proto.benchmark import sample
-
-from openpi.serving.zenoh_policy_server import HexPolicy
-from openpi.serving.zenoh_policy_server import ZenohPolicyServer
 
 
 def main():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+    from openpi.serving.hex.protocol import pack
+    from openpi.serving.hex.protocol import sample
+    from openpi.serving.hex.protocol import unpack
+    from openpi.serving.zenoh_policy_server import HexPolicy
+    from openpi.serving.zenoh_policy_server import ZenohPolicyServer
+
+    cfg = yaml.safe_load(Path(__file__).with_name("pi05_joint.yaml").read_text(encoding="utf-8"))
     model = Mock()
     block = np.tile(np.arange(14, dtype=np.float32) / 20, (16, 1))
     block[:, [6, 13]] = [1, 0]
@@ -29,7 +26,10 @@ def main():
     policy = HexPolicy(model, **options)
     loop = ZenohPolicyServer(policy, **cfg["processing"])
     node = Mock()
-    node.take_observation.return_value = sample(policy.contract)
+    payload = sample(policy.contract)
+    observation = unpack(payload)
+    assert set(observation["camera"]) == {"overhead", "left_wrist", "right_wrist"}
+    node.take_observation.return_value = payload
     enable, disable = [pack({"inference_enabled": value}) for value in (True, False)]
     node.take_inference.side_effect = [None, enable, disable, enable, None]
     assert not loop.step(node)
@@ -52,6 +52,18 @@ def main():
     shared = HexPolicy(model, **cfg["policy"])
     encoded = ZenohPolicyServer(shared, **cfg["processing"]).infer(sample(shared.contract))
     assert unpack(encoded)["grip"] == {"left": [[0.0]] * 15, "right": [[0.0]] * 15}
+    # A rejected block must not consume the first-block protection. Re-enable re-arms it.
+    guarded = ZenohPolicyServer(policy, joint_clip=0.1, joint_clip_mode="reject", first_step_max=0.02)
+    node.take_inference.side_effect = [enable, None, None, None, None, None, disable, enable, None]
+    assert not guarded.step(node)
+    block[:, :6] = np.arange(1, 7) / 100 + 0.05
+    block[:, 7:13] = np.arange(7, 13) / 100 + 0.05
+    for expected in (0.03, 0.06, None, 0.03):
+        published = guarded.step(node)
+        assert published == (expected is not None)
+        if published:
+            output = unpack(node.publish_action.call_args.args[0])
+            np.testing.assert_allclose(output["arm"]["left"][0][0], expected, atol=1e-6)
     assert loop.infer(b"bad") is None
     print("HEX protocol check passed")
 

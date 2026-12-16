@@ -1,6 +1,6 @@
 """Native HEX inference. Offline smoke test by default; --serve enables Zenoh."""
 
-# Resolve optional ACT/DP imports only after reading the deployment paths.
+# Keep the model stack and Zenoh optional for CPU and offline checks.
 # ruff: noqa: PLC0415
 import argparse
 import json
@@ -10,16 +10,6 @@ from pathlib import Path
 import sys
 
 import yaml
-
-
-def add_deployment_paths(root):
-    root = Path(root).expanduser().resolve()
-    act = root / "act/noeval"
-    dp = root / "diffusion_policy/noeval/simulation"
-    for path in (act, act / "simulation", dp):
-        if not path.is_dir():
-            raise FileNotFoundError(f"Check baselines in YAML: missing {path}")
-    sys.path[:0] = [str(act / "simulation"), str(act), str(dp)]
 
 
 def network_config(options):
@@ -48,12 +38,11 @@ def main():
         checkpoint = args.config.parent / Path(cfg["checkpoint"]).expanduser()
     if checkpoint is None or not checkpoint.expanduser().is_dir():
         parser.error("Specify an existing local checkpoint directory via --checkpoint or YAML checkpoint")
-    add_deployment_paths(cfg["baselines"])
-
-    from hex_util_zenoh.proto_util import unpack
-    from simulation_proto.benchmark import sample
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
     from openpi.policies.policy_config import create_trained_policy
+    from openpi.serving.hex.protocol import sample
+    from openpi.serving.hex.protocol import unpack
     from openpi.serving.zenoh_policy_server import HexPolicy
     from openpi.serving.zenoh_policy_server import ZenohPolicyServer
     from openpi.training.config import get_config
@@ -71,7 +60,7 @@ def main():
         )
         return
 
-    from simulation_proto.transport.zenoh_node import PolicyNode
+    from openpi.serving.hex.zenoh_node import PolicyNode
 
     network = network_config(cfg.get("network"))
     logging.info("Starting native HEX node; waiting for inference_enabled")

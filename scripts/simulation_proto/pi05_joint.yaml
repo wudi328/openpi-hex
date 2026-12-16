@@ -1,4 +1,3 @@
-baselines: ~/ManiSkill/examples/baselines
 policy:
   steps: 15
   prompt: Fold towels with both arms

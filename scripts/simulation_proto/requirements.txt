@@ -1,0 +1,4 @@
+# Add to an existing OpenPI environment (already includes NumPy and OpenCV).
+eclipse-zenoh>=1.10.1,<2
+msgpack>=1.0,<2
+PyYAML>=6,<7

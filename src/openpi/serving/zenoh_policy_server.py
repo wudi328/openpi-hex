@@ -1,14 +1,18 @@
-"""HEX native Joint serving. Requires the ACT/DP deployment paths set by run_pi05."""
+"""HEX native Joint serving for π₀.₅."""
+
+import logging
+import time
 
 import cv2
-from dp.gripper_filter import GripperProcessor
 import numpy as np
-from simulation.shared.action_contract import ABS_ACTION_SPACE
-from simulation.shared.action_contract import RobotContract
-from simulation_proto.loop import InferenceLoop
-from simulation_proto.loop import smooth
-from simulation_proto.protocol.action import encode_action
-from simulation_proto.protocol.observation import decode_observation
+
+from openpi.serving.hex.processing import GripperProcessor
+from openpi.serving.hex.processing import ease_first_block
+from openpi.serving.hex.processing import smooth
+from openpi.serving.hex.protocol import RobotContract
+from openpi.serving.hex.protocol import decode_observation
+from openpi.serving.hex.protocol import decode_switch
+from openpi.serving.hex.protocol import encode_action
 
 # HexOutputs returns [L6, LG, R6, RG]; native Joint expects [L6, R6, LG, RG].
 _TO_NATIVE = [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 6, 13]
@@ -16,9 +20,7 @@ _TO_NATIVE = [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 6, 13]
 
 class HexPolicy:
     def __init__(self, model, *, steps, prompt, gripper):
-        self.contract = RobotContract(action_space=ABS_ACTION_SPACE)
-        if list(self.contract.active_arms) != ["left", "right"] or self.contract.action_dim != len(_TO_NATIVE):
-            raise ValueError("Expected HEX left/right Joint contract")
+        self.contract = RobotContract()
         if type(steps) is not int or not 1 <= steps <= 16:
             raise ValueError("steps must be in [1, 16]")
         self.steps = steps
@@ -52,8 +54,66 @@ class HexPolicy:
         return joint
 
 
-class ZenohPolicyServer(InferenceLoop):
+class ZenohPolicyServer:
     """Keep native latest-frame polling, enable/reset and final pre-publish check."""
+
+    def __init__(
+        self,
+        policy,
+        *,
+        joint_clip=0.1,
+        joint_clip_mode="clip",
+        joint_smooth_k=1,
+        ramp_in_steps=0,
+        first_step_max=0.0,
+        obs_timeout=float("inf"),
+        poll_interval_s=0.002,
+        max_error_logs=3,
+    ):
+        if not obs_timeout > 0 or not 0 < poll_interval_s < float("inf"):
+            raise ValueError("Timeout and poll interval must be positive")
+        if type(max_error_logs) is not int or max_error_logs < 0:
+            raise ValueError("max_error_logs must be a nonnegative integer")
+        if joint_clip_mode not in ("clip", "reject"):
+            raise ValueError("Unknown joint_clip_mode")
+        if type(joint_smooth_k) is not int or joint_smooth_k < 1 or not joint_smooth_k % 2:
+            raise ValueError("joint_smooth_k must be a positive odd integer")
+        if type(ramp_in_steps) is not int or ramp_in_steps < 0:
+            raise ValueError("Invalid ramp_in_steps")
+        if not all(np.isfinite(x) and x >= 0 for x in (joint_clip, first_step_max)):
+            raise ValueError("Invalid motion limits")
+        self.policy = policy
+        self.clip = joint_clip
+        self.reject = joint_clip_mode == "reject"
+        self.k = joint_smooth_k
+        self.ramp = ramp_in_steps
+        self.first_max = first_step_max
+        self.first_block = True
+        self.enabled = False
+        self.timeout = obs_timeout
+        self.poll = poll_interval_s
+        self.last_observation = time.monotonic()
+        self.max_errors = max_error_logs
+        self.failures = 0
+
+    def _error(self, error):
+        self.failures += 1
+        if self.failures <= self.max_errors:
+            logging.warning("Invalid native message: %s", error)
+
+    def _switch(self, node):
+        payload = node.take_inference()
+        if payload is None:
+            return
+        try:
+            enabled = decode_switch(payload)
+        except ValueError as error:
+            self._error(error)
+            enabled = False
+        if enabled and not self.enabled:
+            self.policy.reset()
+            self.first_block = True
+        self.enabled = enabled
 
     def infer(self, payload):
         c = self.policy.contract
@@ -71,5 +131,34 @@ class ZenohPolicyServer(InferenceLoop):
                 if self.reject:
                     return None
                 joint[:, : c.n_arm] -= excess
-        joint, _ = self.guard.apply(joint, qpos, c.n_arm, self.ramp, self.first_max)
-        return encode_action(self.policy.filter_grips(joint), header, c, mode="joint")
+        if self.first_block:
+            joint = ease_first_block(joint, qpos, c.n_arm, self.ramp, self.first_max)
+            self.first_block = False
+        return encode_action(self.policy.filter_grips(joint), header, c)
+
+    def step(self, node):
+        self._switch(node)
+        payload = node.take_observation()
+        if payload is None:
+            if time.monotonic() - self.last_observation >= self.timeout:
+                raise TimeoutError(f"No new observation for {self.timeout:g}s")
+            return False
+        self.last_observation = time.monotonic()
+        if not self.enabled:
+            return False
+        action = self.infer(payload)
+        self._switch(node)
+        if action is None or not self.enabled:
+            return False
+        node.publish_action(action)
+        return True
+
+    def run(self, node):
+        node.start()
+        self.last_observation = time.monotonic()
+        try:
+            while True:
+                if not self.step(node):
+                    time.sleep(min(self.poll, self.timeout))
+        finally:
+            node.close()

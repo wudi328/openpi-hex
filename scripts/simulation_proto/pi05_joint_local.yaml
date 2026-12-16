@@ -1,5 +1,4 @@
 # 算法端本地配置。默认离线推理，只有 --serve 才打开 Zenoh 会话。
-baselines: ~/ManiSkill/examples/baselines
 checkpoint: null  # 填本地 checkpoint 步数目录；相对路径以此 YAML 所在目录为准
 
 policy:
