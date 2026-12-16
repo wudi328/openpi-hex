@@ -21,7 +21,6 @@ import openpi.policies.aloha_policy as aloha_policy
 import openpi.policies.droid_policy as droid_policy
 import openpi.policies.libero_policy as libero_policy
 import openpi.policies.hex_policy as hex_policy
-import openpi.policies.fold_towel_policy as fold_towel_policy
 import openpi.shared.download as _download
 import openpi.shared.normalize as _normalize
 import openpi.training.droid_rlds_dataset as droid_rlds_dataset
@@ -279,54 +278,6 @@ class LeRobotAlohaDataConfig(DataConfigFactory):
             action_sequence_keys=self.action_sequence_keys,
         )
 
-
-@dataclasses.dataclass(frozen=True)
-class LeRobotFoldTowelDataConfig(DataConfigFactory):
-    """Data configuration for the dual-arm towel-folding dataset."""
-
-    @override
-    def create(
-        self,
-        assets_dirs: pathlib.Path,
-        model_config: _model.BaseModelConfig,
-    ) -> DataConfig:
-
-        # 1. 将 LeRobot 原始字段整理为 OpenPI 统一字段。
-        repack_transform = _transforms.Group(
-            inputs=[
-                _transforms.RepackTransform(
-                    {
-                        "images": {
-                            "base_camera": "observation.images.base_camera",
-                            "left_hand_camera": "observation.images.left_hand_camera",
-                            "right_hand_camera": "observation.images.right_hand_camera",
-                        },
-                        "state": "observation.state",
-                        "actions": "action",
-                        "prompt": "prompt",
-                    }
-                )
-            ]
-        )
-
-        # 2. 使用自己的双臂机器人输入输出变换。
-        # 不使用 ALOHA / LIBERO 的动作转换。
-        data_transforms = _transforms.Group(
-            inputs=[fold_towel_policy.FoldTowelInputs()],
-            outputs=[fold_towel_policy.FoldTowelOutputs()],
-        )
-
-        # 3. 保留 OpenPI 官方模型变换。
-        model_transforms = ModelTransformFactory()(model_config)
-
-        # 4. 组合成完整 DataConfig。
-        return dataclasses.replace(
-            self.create_base_config(assets_dirs, model_config),
-            repack_transforms=repack_transform,
-            data_transforms=data_transforms,
-            model_transforms=model_transforms,
-            action_sequence_keys=("action",),
-        )
 
 @dataclasses.dataclass(frozen=True)
 class LeRobotLiberoDataConfig(DataConfigFactory):
@@ -854,41 +805,6 @@ _CONFIGS = [
         ema_decay=0.999,
         weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_base/params"),
         pytorch_weight_path="/path/to/your/pytorch_weight_path",
-        num_train_steps=30_000,
-    ),
-    TrainConfig(
-        name="pi05_fold_towel",
-
-        model=pi0_config.Pi0Config(
-            pi05=True,
-            action_dim=32,
-            action_horizon=16,
-            discrete_state_input=False,
-        ),
-
-        data=LeRobotFoldTowelDataConfig(
-            repo_id="local/fold_towel",
-            base_config=DataConfig(
-                prompt_from_task=True,
-            ),
-        ),
-
-        batch_size=16,
-
-        lr_schedule=_optimizer.CosineDecaySchedule(
-            warmup_steps=1_000,
-            peak_lr=5e-5,
-            decay_steps=30_000,
-            decay_lr=5e-6,
-        ),
-
-        optimizer=_optimizer.AdamW(clip_gradient_norm=1.0),
-        ema_decay=0.999,
-
-        weight_loader=weight_loaders.CheckpointWeightLoader(
-            "gs://openpi-assets/checkpoints/pi05_base/params"
-        ),
-
         num_train_steps=30_000,
     ),
     #
