@@ -1,0 +1,21 @@
+baselines: ~/ManiSkill/examples/baselines
+policy:
+  steps: 15
+  prompt: Fold towels with both arms
+  gripper:
+    mode: shared  # DP default; independent or continuous also supported
+    close_th: 0.75
+    open_th: 0.25
+    min_interval_s: 0.5
+processing:
+  joint_smooth_k: 1
+  joint_clip: 0.0  # Same as dp_joint.yaml: disabled
+  joint_clip_mode: clip
+  ramp_in_steps: 0
+  first_step_max: 0.0
+zenoh:
+  key_prefix: ""
+  obs_topic: policy/dual/observation
+  inference_topic: policy/dual/inference
+  joint_topic: policy/dual/action
+  express: false

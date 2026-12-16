@@ -1,0 +1,34 @@
+# 算法端本地配置。默认离线推理，只有 --serve 才打开 Zenoh 会话。
+baselines: ~/ManiSkill/examples/baselines
+checkpoint: null  # 填本地 checkpoint 步数目录；相对路径以此 YAML 所在目录为准
+
+policy:
+  steps: 15  # 从 16 步预测中取前 1~16 步
+  prompt: Fold towels with both arms
+  gripper:
+    mode: shared  # shared 同步 / independent 独立 / continuous 连续值
+    close_th: 0.75
+    open_th: 0.25
+    min_interval_s: 0.5
+
+processing:
+  joint_smooth_k: 1  # 正奇数，1 不平滑
+  joint_clip: 0.0  # 块首相对实测关节的最大偏差(rad)，0 禁用
+  joint_clip_mode: clip  # clip 整块平移 / reject 拒发
+  ramp_in_steps: 0
+  first_step_max: 0.0
+
+# 与 DP 的 dp_joint_local.yaml 一致。不读取 ZENOH_CONFIG，不进行局域网发现。
+network:
+  mode: peer
+  listen/endpoints: ["tcp/127.0.0.1:17447"]
+  connect/endpoints: []
+  scouting/multicast/enabled: false
+  scouting/gossip/enabled: false
+
+zenoh:
+  key_prefix: dp_proto_local  # 必须与仿真端一致；无前缀时填 ""
+  obs_topic: policy/dual/observation
+  inference_topic: policy/dual/inference
+  joint_topic: policy/dual/action
+  express: false
