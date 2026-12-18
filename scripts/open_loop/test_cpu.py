@@ -364,7 +364,8 @@ def test_invalid_selection(tmp_path):
         cli.parse_args(["--run-dir", str(tmp_path), "--eval-episode-ids", "1", "--stride", "0"])
 
 
-def test_train_eval(tmp_path, monkeypatch):
+def test_train_eval(tmp_path, monkeypatch, capsys, caplog):
+    caplog.set_level("INFO")
     (tmp_path / "meta").mkdir()
     (tmp_path / "meta/info.json").write_text("{}")
     (tmp_path / "data").mkdir()
@@ -397,7 +398,14 @@ def test_train_eval(tmp_path, monkeypatch):
         (source / "params/model").write_text(str(step))
         pred[:] = error
         pred[:, [6, 13]] = 0.5
+        caplog.clear()
         row = evaluator.evaluate(policy, step)
+        assert "window=" not in capsys.readouterr().out
+        assert [m for m in caplog.messages if "Progress:" in m] == [
+            f"[OpenLoop] Progress: {n}/30" for n in (10, 20, 30)
+        ]
+        assert "Eval Loss:" in caplog.text
+        assert ("[Best] Updated" if step == expected else "[Best] No improvement") in caplog.text
         assert row["loss"] == pytest.approx(0.9 * error**2 + 0.025)
         shutil.rmtree(source)  # Simulate Orbax removing Latest.
         evaluator = train_eval.TrainEvaluator(config)

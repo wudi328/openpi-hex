@@ -220,6 +220,10 @@ def main(config: _config.TrainConfig):
             raise ValueError("Open-loop evaluation requires single-process JAX training")
         if not isinstance(config.data, _config.LeRobotHexDataConfig) or not config.model.pi05:
             raise ValueError("Open-loop evaluation requires HEX pi0.5")
+        # Orbax also emits INFO via absl, so filter by source on the console handler.
+        logging.getLogger().handlers[0].addFilter(
+            lambda record: record.levelno >= logging.WARNING or "/orbax/" not in record.pathname
+        )
         evaluator = TrainEvaluator(config)
 
     checkpoint_manager, resuming = _checkpoints.initialize_checkpoint_dir(
@@ -299,7 +303,10 @@ def main(config: _config.TrainConfig):
             _checkpoints.save_state(checkpoint_manager, train_state, data_loader, step)
             if evaluator:
                 checkpoint_manager.wait_until_finished()
+                logging.info("[Checkpoint] Saved step %d", step)
                 evaluate(step)
+                if step < config.num_train_steps - 1:
+                    logging.info("[Train] Resuming training")
 
     logging.info("Waiting for checkpoint manager to finish")
     checkpoint_manager.wait_until_finished()

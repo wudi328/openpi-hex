@@ -323,14 +323,14 @@ def write_summary(output, results):
 # --- Single checkpoint evaluation ---
 
 
-def evaluate_episode(policy, dataset, data, config, episode, frames, seed, step):
+def evaluate_episode(policy, dataset, data, config, episode, frames, seed, step, *, verbose=True):
     model = config.model
     shape = (len(frames), model.action_horizon, 14)
     pred = np.empty(shape, dtype=np.float32)
     gt = np.empty_like(pred)
     states = np.empty((len(frames), 14), dtype=np.float32)
     for i, frame in enumerate(frames):
-        if i % 50 == 0 or i == len(frames) - 1:
+        if verbose and (i % 50 == 0 or i == len(frames) - 1):
             print(f"step={step} episode={episode} window={i + 1}/{len(frames)} frame={frame}", flush=True)
         obs, states[i], gt[i] = read_sample(dataset, data, config, episode, frame, verbose=False)
         noise = make_noise(seed, episode, frame, model)

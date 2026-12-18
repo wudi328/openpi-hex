@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+import time
 
 from . import eval_checkpoints as loop
 
@@ -149,21 +150,17 @@ class TrainEvaluator:
             self.cleanup()
 
     def evaluate(self, state, step):
+        started = time.perf_counter()
+        logging.info("[OpenLoop] Step %d | Episodes: %d | Stride: %d", step, EPISODES, self.config.eval_stride)
         policy = training_policy(state, self.data)
         episodes = {}
         for episode, frames in self.plan.items():
             pred, gt, _ = loop.evaluate_episode(
-                policy, self.dataset, self.data, self.config, episode, frames, SEED, step
+                policy, self.dataset, self.data, self.config, episode, frames, SEED, step, verbose=False
             )
-            metrics = loop.episode_metrics(pred, gt)
-            episodes[str(episode)] = metrics
-            logging.info(
-                "Episode %d/%d: arm=%g gripper=%g",
-                episode + 1,
-                EPISODES,
-                metrics["arm"]["mean"],
-                metrics["gripper"]["mean"],
-            )
+            episodes[str(episode)] = loop.episode_metrics(pred, gt)
+            if len(episodes) % 10 == 0:
+                logging.info("[OpenLoop] Progress: %d/%d", len(episodes), EPISODES)
         summary = loop.aggregate(list(episodes.values()))
         arm, grip = summary["arm"]["mean"], summary["gripper"]["mean"]
         loss = self.config.eval_arm_weight * arm + self.config.eval_gripper_weight * grip
@@ -173,7 +170,8 @@ class TrainEvaluator:
         details.mkdir(exist_ok=True)
         save_json(details / f"step_{step}.json", {"episodes": episodes, "summary": summary})
         row = {"step": step, "arm_mse": arm, "gripper_mse": grip, "loss": loss}
-        if not self.record or loss < self.record["loss"]:
+        improved = not self.record or loss < self.record["loss"]
+        if improved:
             self.promote(row)
         row = {**row, "best_step": self.record["step"], "best_loss": self.record["loss"]}
         self.history.append(row)
@@ -184,5 +182,16 @@ class TrainEvaluator:
             writer.writerows(self.history)
         tmp.replace(self.output / "eval_history.csv")
         save_json(self.output / "eval_history.json", self.history)
-        logging.info("Open-loop evaluation: %s", row)
+        logging.info(
+            "[OpenLoop] Step %d | Arm MSE: %.6f | Gripper MSE: %.6f | Eval Loss: %.6f | Time: %.2fs\n"
+            "[Best] %s | Best Step: %d | Best Loss: %.6f",
+            step,
+            arm,
+            grip,
+            loss,
+            time.perf_counter() - started,
+            "Updated" if improved else "No improvement",
+            row["best_step"],
+            row["best_loss"],
+        )
         return row
