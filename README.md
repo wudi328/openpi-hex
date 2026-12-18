@@ -187,6 +187,20 @@ We provide more examples for how to fine-tune and run inference with our models 
 - [ALOHA Real](examples/aloha_real)
 - [UR5](examples/ur5)
 
+### HEX π0.5：训练时开环评估与自动选模（JAX）
+
+`pi05_hex_fold_towel` 默认开启开环评估，每 1000 步保存一次。默认验证集为 `/home/blank/huangjiajie/hex-30-lerobot`（直接包含 `meta/info.json` 和 `data/`，恰好 30 条轨迹，每条至少 16 帧）。可用 `--eval-root` 指定其他路径。先准备训练集的归一化统计量，再用新实验名启动单进程训练：
+
+```bash
+uv run scripts/train.py pi05_hex_fold_towel --exp-name exp_open_loop_01
+```
+
+每次保存后评估全部 30 条轨迹。默认每 16 帧预测 16 步，不重叠，丢弃不足 16 帧的尾部。先在每条轨迹内平均，再对轨迹等权平均。仅当原始动作空间的 `0.9 × arm.mean + 0.1 × gripper.mean` 严格降低时更新 Best。
+
+**启用后忽略 `keep_period`，自动清理旧数字目录。** 实验目录中的 `best/` 用于推理，最新数字目录用于续训（原命令加 `--resume`）。评估历史在 `open_loop/eval_history.csv` 和 `open_loop/eval_history.json`。使用 `--no-open-loop-eval` 可关闭评估并恢复原保存策略。
+
+首次验证可换用新实验名并设置 `--num-train-steps 21 --save-interval 10`，在第 10、20 步检查两次评估结果。详见[开环评估与 Best 导出说明](scripts/open_loop/README.md)。
+
 ## PyTorch Support
 
 openpi now provides PyTorch implementations of π₀ and π₀.₅ models alongside the original JAX versions! The PyTorch implementation has been validated on the LIBERO benchmark (both inference and finetuning). A few features are currently not supported (this may change in the future):

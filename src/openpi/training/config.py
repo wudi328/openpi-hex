@@ -612,6 +612,13 @@ class TrainConfig:
     # If set, any existing checkpoints matching step % keep_period == 0 will not be deleted.
     keep_period: int | None = 5000
 
+    # JAX HEX validation replaces periodic retention with Best + Latest.
+    open_loop_eval: bool = False
+    eval_root: str | None = None
+    eval_stride: int = 16
+    eval_arm_weight: float = 0.9
+    eval_gripper_weight: float = 0.1
+
     # If true, will overwrite the checkpoint directory if it already exists.
     overwrite: bool = False
     # If true, will resume training from the last checkpoint.
@@ -922,6 +929,8 @@ _CONFIGS = [
         ),
         num_train_steps=30000,                 # 数据只有 46.7s，别开 20000
         batch_size=16,
+        open_loop_eval=True,
+        eval_root="/home/blank/huangjiajie/hex-30-lerobot",
     ),
     
     

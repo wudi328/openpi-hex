@@ -27,6 +27,11 @@ import openpi.training.sharding as sharding
 import openpi.training.utils as training_utils
 import openpi.training.weight_loaders as _weight_loaders
 
+if __package__:
+    from scripts.open_loop.train_eval import TrainEvaluator
+else:
+    from open_loop.train_eval import TrainEvaluator
+
 
 def init_logging():
     """Custom logging format for better readability."""
@@ -209,12 +214,22 @@ def main(config: _config.TrainConfig):
     data_sharding = jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec(sharding.DATA_AXIS))
     replicated_sharding = jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec())
 
+    evaluator = None
+    if config.open_loop_eval:
+        if jax.process_count() != 1:
+            raise ValueError("Open-loop evaluation requires single-process JAX training")
+        if not isinstance(config.data, _config.LeRobotHexDataConfig) or not config.model.pi05:
+            raise ValueError("Open-loop evaluation requires HEX pi0.5")
+        evaluator = TrainEvaluator(config)
+
     checkpoint_manager, resuming = _checkpoints.initialize_checkpoint_dir(
         config.checkpoint_dir,
-        keep_period=config.keep_period,
+        keep_period=None if evaluator else config.keep_period,
         overwrite=config.overwrite,
         resume=config.resume,
     )
+    if evaluator:
+        evaluator.initialize()
     init_swanlab(config, resuming=resuming, enabled=config.wandb_enabled)
 
     data_loader = _data_loader.create_data_loader(
@@ -239,6 +254,17 @@ def main(config: _config.TrainConfig):
 
     if resuming:
         train_state = _checkpoints.restore_state(checkpoint_manager, train_state, data_loader)
+
+    def evaluate(step):
+        with sharding.set_mesh(mesh):
+            metrics = evaluator.evaluate(train_state, step)
+        if config.wandb_enabled:
+            swanlab.log({f"eval/{key}": value for key, value in metrics.items()}, step=step)
+
+    if evaluator and resuming:
+        latest = checkpoint_manager.latest_step()
+        if not evaluator.completed(latest):
+            evaluate(latest)
 
     ptrain_step = jax.jit(
         functools.partial(train_step, config),
@@ -271,6 +297,9 @@ def main(config: _config.TrainConfig):
 
         if (step % config.save_interval == 0 and step > start_step) or step == config.num_train_steps - 1:
             _checkpoints.save_state(checkpoint_manager, train_state, data_loader, step)
+            if evaluator:
+                checkpoint_manager.wait_until_finished()
+                evaluate(step)
 
     logging.info("Waiting for checkpoint manager to finish")
     checkpoint_manager.wait_until_finished()

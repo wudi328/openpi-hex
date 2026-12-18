@@ -323,6 +323,21 @@ def write_summary(output, results):
 # --- Single checkpoint evaluation ---
 
 
+def evaluate_episode(policy, dataset, data, config, episode, frames, seed, step):
+    model = config.model
+    shape = (len(frames), model.action_horizon, 14)
+    pred = np.empty(shape, dtype=np.float32)
+    gt = np.empty_like(pred)
+    states = np.empty((len(frames), 14), dtype=np.float32)
+    for i, frame in enumerate(frames):
+        if i % 50 == 0 or i == len(frames) - 1:
+            print(f"step={step} episode={episode} window={i + 1}/{len(frames)} frame={frame}", flush=True)
+        obs, states[i], gt[i] = read_sample(dataset, data, config, episode, frame, verbose=False)
+        noise = make_noise(seed, episode, frame, model)
+        pred[i] = predict(policy, obs, noise)
+    return pred, gt, states
+
+
 def evaluate_step(args, checkpoint, output, dataset, data, config, plan):
     output.mkdir(exist_ok=True)
     policy = None
@@ -339,18 +354,7 @@ def evaluate_step(args, checkpoint, output, dataset, data, config, plan):
                 continue
         if policy is None:
             policy = load_policy(config, checkpoint, args.num_steps)
-        shape = (len(frames), model.action_horizon, 14)
-        pred = np.empty(shape, dtype=np.float32)
-        gt = np.empty_like(pred)
-        states = np.empty((len(frames), 14), dtype=np.float32)
-        for i, frame in enumerate(frames):
-            if i % 50 == 0 or i == len(frames) - 1:
-                print(
-                    f"step={checkpoint.name} episode={episode} window={i + 1}/{len(frames)} frame={frame}", flush=True
-                )
-            obs, states[i], gt[i] = read_sample(dataset, data, config, episode, frame, verbose=False)
-            noise = make_noise(args.seed, episode, frame, model)
-            pred[i] = predict(policy, obs, noise)
+        pred, gt, states = evaluate_episode(policy, dataset, data, config, episode, frames, args.seed, checkpoint.name)
         episodes[key] = episode_metrics(pred, gt)
         tmp = path.with_suffix(".tmp.npz")
         save_arrays(tmp, frame_indices=np.asarray(frames), state=states, pred_actions=pred, gt_actions=gt)

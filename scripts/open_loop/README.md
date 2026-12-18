@@ -96,7 +96,19 @@ for step, metrics in json.loads((Path(sys.argv[1]) / 'eval_checkpoints.json').re
 PY
 ```
 
-## 5. 本地 CPU 测试
+## 5. JAX 训练时自动选模（HEX 叠毛巾默认开启）
+
+`pi05_hex_fold_towel` 默认每 1000 步保存一次，验证集路径为 `/home/blank/huangjiajie/hex-30-lerobot`。如需改用第 1 节的路径，请在训练命令后加 `--eval-root "$EVAL_ROOT"`。
+
+```bash
+"$PY" scripts/train.py pi05_hex_fold_towel --exp-name exp_eval
+```
+
+仅支持单进程 HEX π0.5。验证集必须与训练集分开且恰好有 30 条轨迹。默认每 16 帧取一个完整的 16 步窗口，丢弃不足 16 帧的尾部，固定 seed=42、采样 10 步。每次保存后同步评估，按轨迹等权汇总，原始动作空间 `0.9 × arm.mean + 0.1 × gripper.mean` 严格降低才更新 Best。用于选模的数据不宜再用作独立测试集。
+
+开启后忽略 `keep_period`，Orbax 只保留最新数字目录供续训，`best/` 为指向 `open_loop/.snapshots/` 中推理权重的相对符号链接（导出用 `cp -aL "$RUN/best" /目标路径`）。`open_loop/` 下保存配置、每条轨迹指标、JSON/CSV 历史，不保存预测 NPZ。评估失败会停止训练并保留原 Best；用原命令加 `--resume` 会先补评未完成的 Latest。请使用新实验目录，避免已有周期备份被自动清理。使用 `--no-open-loop-eval` 可关闭评估并恢复原保存策略。
+
+## 6. 本地 CPU 测试
 
 ```bash
 python3 -m pytest -q scripts/open_loop/test_cpu.py

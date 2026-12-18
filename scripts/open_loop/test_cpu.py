@@ -4,6 +4,7 @@ import csv
 import dataclasses
 import json
 import os
+import shutil
 from types import SimpleNamespace
 
 import numpy as np
@@ -11,6 +12,7 @@ import pytest
 
 from scripts.open_loop import eval_checkpoints as cli
 from scripts.open_loop import smoke_test
+from scripts.open_loop import train_eval
 
 # Core evaluation components
 
@@ -202,7 +204,7 @@ def test_full_mock_evaluation(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "load_dataset", lambda config, repo, root: (dataset, data))
     monkeypatch.setattr(cli, "read_sample", sample)
     monkeypatch.setattr(cli, "load_policy", lambda config, path, steps: _MockPolicy(path.name, calls))
-    cli.main(["--run-dir", str(tmp_path), "--eval-episode-ids", "0,1,2"])
+    cli.main(["--run-dir", str(tmp_path), "--eval-episode-ids", "0,1,2", "--stride", "1"])
     counts = (85, 185, 285)
     assert calls == [(step, e, t) for step in _OFFSETS for e, n in enumerate(counts) for t in range(n)]
     (output,) = (tmp_path / "eval_checkpoints").iterdir()
@@ -360,3 +362,57 @@ def test_invalid_selection(tmp_path):
         cli.checkpoints(args)
     with pytest.raises(SystemExit):
         cli.parse_args(["--run-dir", str(tmp_path), "--eval-episode-ids", "1", "--stride", "0"])
+
+
+def test_train_eval(tmp_path, monkeypatch):
+    (tmp_path / "meta").mkdir()
+    (tmp_path / "meta/info.json").write_text("{}")
+    (tmp_path / "data").mkdir()
+    run = tmp_path / "run"
+    config = SimpleNamespace(
+        name="hex",
+        checkpoint_dir=run,
+        eval_root=str(tmp_path),
+        eval_stride=16,
+        eval_arm_weight=0.9,
+        eval_gripper_weight=0.1,
+        model=SimpleNamespace(action_horizon=16, action_dim=32),
+        data=SimpleNamespace(default_prompt="fold"),
+    )
+    bounds = {"from": [0] * 30, "to": [47] + [16] * 29}
+    dataset = SimpleNamespace(episode_data_index=bounds)
+    data = SimpleNamespace(norm_stats={}, asset_id="train")
+    monkeypatch.setattr(train_eval, "validate_dataset", lambda *_: (dataset, data))
+    monkeypatch.setattr(train_eval, "training_policy", lambda state, _: state)
+    monkeypatch.setattr(cli, "read_sample", lambda *a, **kw: ({}, np.zeros(14), np.zeros((16, 14))))
+    pred = np.zeros((16, 14))
+    policy = SimpleNamespace(infer=lambda obs, noise: {"actions": pred})
+    evaluator = train_eval.TrainEvaluator(config)
+    evaluator.initialize()
+    assert list(evaluator.plan[0]) == [0, 16]
+    for step, error, expected in [(1, 1, 1), (2, 1, 1), (3, 2, 1), (4, 0, 4)]:
+        source = run / str(step)
+        (source / "params").mkdir(parents=True)
+        (source / "assets").mkdir()
+        (source / "params/model").write_text(str(step))
+        pred[:] = error
+        pred[:, [6, 13]] = 0.5
+        row = evaluator.evaluate(policy, step)
+        assert row["loss"] == pytest.approx(0.9 * error**2 + 0.025)
+        shutil.rmtree(source)  # Simulate Orbax removing Latest.
+        evaluator = train_eval.TrainEvaluator(config)
+        evaluator.initialize()
+        assert evaluator.completed(step)
+        assert evaluator.record["step"] == expected
+        assert (run / "best/params/model").read_text() == str(expected)
+        assert len(list(evaluator.snapshots.iterdir())) == 1
+    pred.fill(np.nan)
+    with pytest.raises(ValueError, match="Invalid prediction"):
+        evaluator.evaluate(policy, 5)
+    assert evaluator.completed(4)
+    config.eval_stride = 8
+    with pytest.raises(ValueError, match="configuration changed"):
+        train_eval.TrainEvaluator(config).initialize()
+    bounds["from"].pop()
+    with pytest.raises(ValueError, match="Expected 30"):
+        train_eval.TrainEvaluator(config)
