@@ -593,7 +593,7 @@ class TrainConfig:
     # Base directory for config assets (e.g., norm stats).
     assets_base_dir: str = "./assets"
     # Base directory for checkpoints.
-    checkpoint_base_dir: str = "/autodl-fs/fold_towel_300joint7/checkpoints"
+    checkpoint_base_dir: str = "/home/blank/huangjiajie/docker-hex/checkpoints"
 
     # Random seed that will be used by random generators during training.
     seed: int = 42
@@ -623,6 +623,9 @@ class TrainConfig:
     overwrite: bool = False
     # If true, will resume training from the last checkpoint.
     resume: bool = False
+
+    # JAX HEX only: append a second LR cycle to a completed 30k run. Requires --resume.
+    extend_to_300k: bool = False
 
     # If true, will enable wandb logging.
     wandb_enabled: bool = True
@@ -919,7 +922,7 @@ _CONFIGS = [
         ema_decay=None,   # 30fps → 0.83s
         data=LeRobotHexDataConfig(
             #repo_id="fold_towel_300joint7",       # 注意：repo_id 要和你数据集目录名匹配
-            repo_id="fold_towel",
+            repo_id="hex-317-lerobot",
              # repo_id="lerobot_data",
             default_prompt="Fold towels with both arms",
             # 不加 AssetsConfig → 用自己算的 norm stats

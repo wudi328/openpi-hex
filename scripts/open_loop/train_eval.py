@@ -101,7 +101,9 @@ class TrainEvaluator:
             "gripper_weight": grip,
         }
 
-    def initialize(self):
+    def initialize(self, *, require_best_at: int | None = None):
+        if require_best_at is not None and not self.best.is_symlink():
+            raise ValueError("Missing historical Best; check the original experiment directory")
         self.snapshots.mkdir(parents=True, exist_ok=True)
         manifest = self.output / "eval_config.json"
         if manifest.exists() and json.loads(manifest.read_text()) != self.manifest:
@@ -112,11 +114,13 @@ class TrainEvaluator:
             self.record = json.loads((self.best / "best_metrics.json").read_text())
         else:
             self.record = None
-        save_json(manifest, self.manifest)
         history = self.output / "eval_history.json"
         self.history = json.loads(history.read_text()) if history.exists() else []
         if self.history and not self.record:
             raise ValueError("Missing Best for existing evaluation history")
+        if require_best_at is not None:
+            self.validate_history(require_best_at)
+        save_json(manifest, self.manifest)
         self.cleanup()
         logging.info(
             "Open-loop eval: %s, %d episodes, %d windows",
@@ -124,6 +128,20 @@ class TrainEvaluator:
             len(self.plan),
             sum(map(len, self.plan.values())),
         )
+
+    def validate_history(self, latest: int):
+        """Check the historical minimum before any snapshot cleanup or new evaluation."""
+        if not self.history or not (self.best / "assets").is_dir() or not any((self.best / "params").iterdir()):
+            raise ValueError("Incomplete historical Best or evaluation history")
+        if any(not math.isfinite(row["loss"]) or row["step"] > latest for row in self.history):
+            raise ValueError("Invalid evaluation history for Latest")
+        minimum = min(self.history, key=lambda row: row["loss"])
+        step, loss = self.record["step"], self.record["loss"]
+        # Promotion is atomic but precedes writing eval_history.json. Latest may need re-evaluation.
+        pending = step == latest and self.history[-1]["step"] < latest and loss < minimum["loss"]
+        if not math.isfinite(loss) or (not pending and (step, loss) != (minimum["step"], minimum["loss"])):
+            raise ValueError("Historical Best does not match evaluation history")
+        logging.info("[Best] Restored step %d | Loss: %.6f | Evaluations: %d", step, loss, len(self.history))
 
     def cleanup(self):
         for directory in self.snapshots.glob("best-*"):

@@ -389,6 +389,8 @@ def test_train_eval(tmp_path, monkeypatch, capsys, caplog):
     pred = np.zeros((16, 14))
     policy = SimpleNamespace(infer=lambda obs, noise: {"actions": pred})
     evaluator = train_eval.TrainEvaluator(config)
+    with pytest.raises(ValueError, match="Missing historical Best"):
+        evaluator.initialize(require_best_at=1)
     evaluator.initialize()
     assert list(evaluator.plan[0]) == [0, 16]
     for step, error, expected in [(1, 1, 1), (2, 1, 1), (3, 2, 1), (4, 0, 4)]:
@@ -409,7 +411,7 @@ def test_train_eval(tmp_path, monkeypatch, capsys, caplog):
         assert row["loss"] == pytest.approx(0.9 * error**2 + 0.025)
         shutil.rmtree(source)  # Simulate Orbax removing Latest.
         evaluator = train_eval.TrainEvaluator(config)
-        evaluator.initialize()
+        evaluator.initialize(require_best_at=step)
         assert evaluator.completed(step)
         assert evaluator.record["step"] == expected
         assert (run / "best/params/model").read_text() == str(expected)
@@ -418,6 +420,17 @@ def test_train_eval(tmp_path, monkeypatch, capsys, caplog):
     with pytest.raises(ValueError, match="Invalid prediction"):
         evaluator.evaluate(policy, 5)
     assert evaluator.completed(4)
+    history = run / "open_loop/eval_history.json"
+    history.write_text(json.dumps(evaluator.history[:-1]))  # Promotion succeeded just before interruption.
+    pending = train_eval.TrainEvaluator(config)
+    pending.initialize(require_best_at=4)
+    assert not pending.completed(4)
+    assert pending.record["step"] == 4
+    with pytest.raises(ValueError, match="does not match"):
+        train_eval.TrainEvaluator(config).initialize(require_best_at=5)
+    history.write_text("[]")
+    with pytest.raises(ValueError, match="Incomplete historical Best"):
+        train_eval.TrainEvaluator(config).initialize(require_best_at=4)
     config.eval_stride = 8
     with pytest.raises(ValueError, match="configuration changed"):
         train_eval.TrainEvaluator(config).initialize()

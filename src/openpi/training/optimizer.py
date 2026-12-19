@@ -32,6 +32,33 @@ class CosineDecaySchedule(LRScheduleConfig):
 
 
 @dataclasses.dataclass(frozen=True)
+class ResumeCosineDecaySchedule(LRScheduleConfig):
+    """Append a linear rewarmup and cosine tail using the restored Optax count."""
+
+    original_schedule: CosineDecaySchedule = dataclasses.field(default_factory=CosineDecaySchedule)
+    rewarmup_steps: int = 5_000
+    resume_peak_lr: float = 1e-5
+    total_steps: int = 300_000
+    end_lr: float = 5e-7
+
+    def create(self) -> optax.Schedule:
+        start = self.original_schedule.decay_steps
+        peak = start + self.rewarmup_steps
+        if not start < peak < self.total_steps or not 0 <= self.end_lr < self.resume_peak_lr:
+            raise ValueError("Invalid rewarmup or cosine decay range")
+        return optax.join_schedules(
+            [
+                self.original_schedule.create(),
+                optax.linear_schedule(self.original_schedule.decay_lr, self.resume_peak_lr, self.rewarmup_steps),
+                optax.cosine_decay_schedule(
+                    self.resume_peak_lr, self.total_steps - peak, alpha=self.end_lr / self.resume_peak_lr
+                ),
+            ],
+            [start, peak],
+        )
+
+
+@dataclasses.dataclass(frozen=True)
 class RsqrtDecaySchedule(LRScheduleConfig):
     """Inverse square root decay schedule with warmup."""
 

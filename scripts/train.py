@@ -73,8 +73,6 @@ def init_swanlab(config: _config.TrainConfig, *, resuming: bool, enabled: bool =
         (ckpt_dir / "swanlab_id.txt").write_text(swanlab.get_run().id)
 
 
-
-
 def _load_weights_and_validate(loader: _weight_loaders.WeightLoader, params_shape: at.Params) -> at.Params:
     """Loads and validates the weights. Returns a loaded subset of the weights."""
     loaded_params = loader.load(params_shape)
@@ -196,8 +194,27 @@ def train_step(
     return new_state, info
 
 
+def prepare_config(config: _config.TrainConfig) -> _config.TrainConfig:
+    """Only opt-in HEX resumes use the extended schedule; never mutate the preset."""
+    if not config.extend_to_300k:
+        return config
+    if config.name != "pi05_hex_fold_towel" or not config.resume or not config.open_loop_eval:
+        raise ValueError("--extend-to-300k requires pi05_hex_fold_towel, --resume and open-loop evaluation")
+    if config.ema_decay is not None or not isinstance(config.optimizer, _optimizer.AdamW):
+        raise ValueError("Expected the original HEX AdamW optimizer without EMA")
+    if not isinstance(config.lr_schedule, _optimizer.CosineDecaySchedule) or config.lr_schedule.decay_steps != 30_000:
+        raise ValueError("Expected the original 30k cosine schedule")
+    schedule = _optimizer.ResumeCosineDecaySchedule(original_schedule=config.lr_schedule)
+    if config.num_train_steps not in (config.lr_schedule.decay_steps, schedule.total_steps):
+        raise ValueError("Conflicting --num-train-steps for --extend-to-300k")
+    return dataclasses.replace(config, lr_schedule=schedule, num_train_steps=schedule.total_steps)
+
+
 def main(config: _config.TrainConfig):
+    config = prepare_config(config)
     init_logging()
+    if config.extend_to_300k and not config.checkpoint_dir.is_dir():
+        raise FileNotFoundError(f"Missing HEX run directory: {config.checkpoint_dir}")
     logging.info(f"Running on: {platform.node()}")
 
     if config.batch_size % jax.device_count() != 0:
@@ -232,8 +249,10 @@ def main(config: _config.TrainConfig):
         overwrite=config.overwrite,
         resume=config.resume,
     )
+    if config.extend_to_300k and not resuming:
+        raise FileNotFoundError(f"No resumable checkpoint in {config.checkpoint_dir}")
     if evaluator:
-        evaluator.initialize()
+        evaluator.initialize(require_best_at=checkpoint_manager.latest_step() if config.extend_to_300k else None)
     init_swanlab(config, resuming=resuming, enabled=config.wandb_enabled)
 
     data_loader = _data_loader.create_data_loader(
@@ -259,6 +278,24 @@ def main(config: _config.TrainConfig):
     if resuming:
         train_state = _checkpoints.restore_state(checkpoint_manager, train_state, data_loader)
 
+    start_step = int(train_state.step)
+    extended_lr = None
+    if config.extend_to_300k:
+        schedule = config.lr_schedule
+        if not schedule.original_schedule.decay_steps <= start_step <= config.num_train_steps:
+            raise ValueError(f"Expected 30k to 300k completed updates, got {start_step}")
+        extended_lr = schedule.create()
+        logging.info(
+            "[Resume] Latest=%d | Updates=%d/%d | Remaining=%d | LR=%.6e | Peak=%.6e | End=%.6e",
+            checkpoint_manager.latest_step(),
+            start_step,
+            config.num_train_steps,
+            config.num_train_steps - start_step,
+            extended_lr(start_step),
+            schedule.resume_peak_lr,
+            schedule.end_lr,
+        )
+
     def evaluate(step):
         with sharding.set_mesh(mesh):
             metrics = evaluator.evaluate(train_state, step)
@@ -277,7 +314,6 @@ def main(config: _config.TrainConfig):
         donate_argnums=(1,),
     )
 
-    start_step = int(train_state.step)
     pbar = tqdm.tqdm(
         range(start_step, config.num_train_steps),
         initial=start_step,
@@ -294,6 +330,10 @@ def main(config: _config.TrainConfig):
             stacked_infos = common_utils.stack_forest(infos)
             reduced_info = jax.device_get(jax.tree.map(jnp.mean, stacked_infos))
             info_str = ", ".join(f"{k}={v:.4f}" for k, v in reduced_info.items())
+            if extended_lr is not None:
+                # Log the LR of this update, not the mean over the last logging interval.
+                reduced_info["learning_rate"] = float(extended_lr(step))
+                info_str += f", learning_rate={reduced_info['learning_rate']:.6e}"
             pbar.write(f"Step {step}: {info_str}")
             swanlab.log(reduced_info, step=step)
             infos = []

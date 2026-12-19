@@ -108,6 +108,16 @@ PY
 
 开启后忽略 `keep_period`，Orbax 只保留最新数字目录供续训，`best/` 为指向 `open_loop/.snapshots/` 中推理权重的相对符号链接（导出用 `cp -aL "$RUN/best" /目标路径`）。`open_loop/` 下保存配置、每条轨迹指标、JSON/CSV 历史，不保存预测 NPZ。评估失败会停止训练并保留原 Best；用原命令加 `--resume` 会先补评未完成的 Latest。请使用新实验目录，避免已有周期备份被自动清理。使用 `--no-open-loop-eval` 可关闭评估并恢复原保存策略。
 
+### 从已完成的 30k HEX 实验续训到 300k（仅 JAX）
+
+先停训并完整备份原实验目录（包括 `best` 相对链接、隐藏的 `.snapshots`、评估历史、Latest 和 SwanLab ID）。下一次保存会清理旧 Latest。沿用原实验名及原训练命令的路径、数据、归一化、优化器和评估参数，不要用 `--overwrite`。例如：
+
+```bash
+"$PY" scripts/train.py pi05_hex_fold_towel --exp-name exp_eval --resume --extend-to-300k
+```
+
+只在显式启用该选项时扩展总步数，普通训练和普通 `--resume` 不变。每次中断后重复同一命令。按恢复的 AdamW 计数，在 30k 从原余弦调度的末值（默认 2.5e-6）线性升到 35k 的 1e-5，再余弦降至 300k 的 5e-7。若初训覆盖了 LR 参数，必须传入相同参数；checkpoint 不保存调度配置。保持 EMA 关闭。核对启动日志中恢复的更新数（`29999/` 通常对应 30000 次更新）、LR 和历史 Best。若缺少 Latest、历史 Best 或评估历史，程序会停止，不会从头训练。未完成评估的 Latest 会先补评，新结果严格优于历史最低 loss 才更新 Best。
+
 ## 6. 本地 CPU 测试
 
 ```bash
